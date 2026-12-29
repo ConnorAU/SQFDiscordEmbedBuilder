@@ -1,0 +1,24 @@
+## .NET / NativeAOT build outputs
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+publish/
+artifacts/
+TestResults/
+*.nupkg
+
+## Secrets and local runtime logs
+webhooks.json
+**/webhooks.json
+DiscordEmbedBuilder/logs/
+*.log
+
+## IDE and user files
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.sln.docstates
+*.tmp
