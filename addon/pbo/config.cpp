@@ -4,7 +4,7 @@ class CfgPatches {
     class CAU_DiscordEmbedBuilder {
         name = "DiscordEmbedBuilder";
         author = "ConnorAU, Ni1kko";
-        url = "https://github.com/Ni1kko/SQFDiscordEmbedBuilder";
+        url = "https://github.com/ConnorAU/SQFDiscordEmbedBuilder";
         requiredVersion = 2.22;
         requiredAddons[] = {};
         units[] = {};

@@ -19,7 +19,7 @@ class Example2 {
             timestamp = 1;
             class Author {
                 name = "SQFDiscordEmbedBuilder";
-                url = "https://github.com/Ni1kko/SQFDiscordEmbedBuilder";
+                url = "https://github.com/ConnorAU/SQFDiscordEmbedBuilder";
                 image = "";
             };
             class Footer {

@@ -20,7 +20,7 @@
     <Authors>ConnorAU, Ni1kko</Authors>
     <Product>SQFDiscordEmbedBuilder</Product>
     <Description>Cross-platform .NET 8 NativeAOT Arma 3 callExtension library for Discord webhooks and rich embeds.</Description>
-    <RepositoryUrl>https://github.com/Ni1kko/SQFDiscordEmbedBuilder</RepositoryUrl>
+    <RepositoryUrl>https://github.com/ConnorAU/SQFDiscordEmbedBuilder</RepositoryUrl>
   </PropertyGroup>
 
   <ItemGroup>
