@@ -72,7 +72,7 @@ jobs:
 
       - name: Verify Native Exports via nm and ctypes
         run: |
-          nm -D --defined-only publish/linux-x64/DiscordEmbedBuilder_x64.so | grep -E "RVExtension(Version|RegisterCallback|Args)?$"
+          nm -D --defined-only publish/linux-x64/DiscordEmbedBuilder_x64.so | grep -E " T RVExtension(Version|RegisterCallback|Args)?($|@)"
           python3 - <<'PY'
           import ctypes, os
           so_path = os.path.abspath('publish/linux-x64/DiscordEmbedBuilder_x64.so')
