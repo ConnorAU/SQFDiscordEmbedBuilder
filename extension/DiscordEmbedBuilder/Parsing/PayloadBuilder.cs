@@ -158,6 +158,16 @@ public static class PayloadBuilder
         return JsonSerializer.Serialize(payload, DiscordJsonContext.Default.DiscordWebhookPayload);
     }
 
+    private static string? SanitizeUsername(string username)
+    {
+        if (string.IsNullOrWhiteSpace(username)) return null;
+        string cleaned = username.Trim();
+        cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "discord", "D\u200Biscord", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "clyde", "C\u200Blyde", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        cleaned = Truncate(cleaned, MaxUsernameLength).Trim();
+        return cleaned.Length < 2 ? null : cleaned;
+    }
+
     private static DiscordWebhookPayload FinalizePayload(
         string content,
         string username,
@@ -170,7 +180,7 @@ public static class PayloadBuilder
         List<string>? appliedTags)
     {
         string? finalContent = string.IsNullOrEmpty(content) ? null : Truncate(content, MaxContentLength);
-        string? finalUser = string.IsNullOrWhiteSpace(username) ? null : Truncate(username.Trim(), MaxUsernameLength);
+        string? finalUser = SanitizeUsername(username);
         string? finalAvatar = NormalizeHttpUrl(avatarUrl);
         string? finalThreadName = string.IsNullOrWhiteSpace(threadName) ? null : Truncate(threadName.Trim(), MaxThreadNameLength);
 

@@ -98,6 +98,10 @@ public class DiscordEmbedBuilderTests
         Assert.NotNull(built.Payload.AllowedMentions);
         Assert.Empty(built.Payload.AllowedMentions!.Parse!);
 
+        BuiltWebhookRequest sanitized = PayloadBuilder.BuildFromJson("{\"username\":\"Discord Clyde Bot\",\"content\":\"hi\"}");
+        Assert.DoesNotContain("discord", sanitized.Payload.Username!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("clyde", sanitized.Payload.Username!, StringComparison.OrdinalIgnoreCase);
+
         Assert.NotNull(built.Payload.Embeds);
         Assert.True(built.Payload.Embeds!.Count <= PayloadBuilder.MaxEmbeds);
 
