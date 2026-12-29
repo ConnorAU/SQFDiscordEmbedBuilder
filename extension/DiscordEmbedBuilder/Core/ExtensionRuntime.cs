@@ -1,6 +1,11 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using DiscordEmbedBuilder.Http;
+using DiscordEmbedBuilder.Models;
+using DiscordEmbedBuilder.Parsing;
 
 namespace DiscordEmbedBuilder.Core;
 
@@ -16,27 +21,34 @@ internal sealed class ChunkTransfer
     public DateTime CreatedUtc { get; } = DateTime.UtcNow;
 }
 
-public sealed class ExtensionRuntime
+public sealed class ExtensionRuntime : IDisposable
 {
     public static ExtensionRuntime Instance { get; } = new();
 
     private const int MaxChunkTransfers = 64;
     private const int MaxChunkBytes = 256 * 1024;
     private static readonly TimeSpan ChunkExpiry = TimeSpan.FromMinutes(2);
+    private static readonly Regex SnowflakeRegex = new(@"^\d{15,22}$", RegexOptions.Compiled);
 
     private readonly object _initLock = new();
     private readonly ConcurrentDictionary<string, ChunkTransfer> _chunks = new(StringComparer.Ordinal);
+    private readonly WebhookRegistry _registry;
+    private readonly DiscordWebhookClient _client;
     private string _sessionKey;
     private bool _initialized;
     private ArmaExtensionCallback? _callback;
 
-    public ExtensionRuntime()
+    public ExtensionRuntime(HttpMessageHandler? customHttpHandler = null, WebhookRegistry? registry = null)
     {
         _sessionKey = GenerateSessionKey();
+        _registry = registry ?? new WebhookRegistry();
+        _client = new DiscordWebhookClient(customHttpHandler, OnWebhookDeliveryComplete);
     }
 
     public string SessionKey => _sessionKey;
     public bool IsInitialized => _initialized;
+    public WebhookRegistry Webhooks => _registry;
+    public DiscordWebhookClient Client => _client;
 
     public void RegisterCallback(ArmaExtensionCallback? callback)
     {
@@ -58,6 +70,13 @@ public sealed class ExtensionRuntime
         }
     }
 
+    private void OnWebhookDeliveryComplete(ExtensionCallbackDto result)
+    {
+        if (_callback == null) return;
+        string json = JsonSerializer.Serialize(result, DiscordJsonContext.Default.ExtensionCallbackDto);
+        EmitCallback(result.Action, json);
+    }
+
     public string HandleCommand(string function)
     {
         string cmd = (function ?? string.Empty).Trim();
@@ -72,7 +91,8 @@ public sealed class ExtensionRuntime
                         return string.Empty;
                     }
                     _initialized = true;
-                    ExtensionLogger.Info($"DiscordEmbedBuilder v{NativeEntry.ExtensionVersion} initialized.");
+                    int aliases = _registry.LoadFromDisk();
+                    ExtensionLogger.Info($"DiscordEmbedBuilder v{NativeEntry.ExtensionVersion} initialized ({aliases} webhook alias(es) loaded).");
                     return _sessionKey;
                 }
 
@@ -129,6 +149,20 @@ public sealed class ExtensionRuntime
                 code = 0;
                 return BuildStatusJson();
 
+            case "reload":
+                int count = _registry.LoadFromDisk(rawArgs.Length >= 2 ? UnquoteSqfArg(rawArgs[1]) : null);
+                code = 0;
+                return count.ToString();
+
+            case "send":
+                return HandleJsonSend(rawArgs, out code);
+
+            case "edit":
+                return HandleJsonEdit(rawArgs, out code);
+
+            case "delete":
+                return HandleDeleteMessage(rawArgs, out code);
+
             case "chunk_begin":
                 return HandleChunkBegin(rawArgs, out code);
 
@@ -152,8 +186,152 @@ public sealed class ExtensionRuntime
             return "INCORRECT NUMBER OF ARGUMENTS";
         }
 
-        code = 1;
-        return "ACCEPTED";
+        string rawWebhook = UnquoteSqfArg(rawArgs[0]);
+        if (!_registry.TryResolve(rawWebhook, out ResolvedWebhook? webhook, out string err) || webhook == null)
+        {
+            ExtensionLogger.Warn($"Rejected legacy send: {err}");
+            code = 400;
+            return err;
+        }
+
+        try
+        {
+            BuiltWebhookRequest built = PayloadBuilder.BuildFromLegacyArgs(rawArgs);
+            string jsonBody = PayloadBuilder.SerializePayload(built.Payload);
+            string url = webhook.BuildSendUrl(built.ThreadId, built.WaitForResponse);
+
+            _client.Enqueue(new WebhookJob(WebhookAction.Send, webhook, url, jsonBody, RequestId: null));
+            code = 1;
+            return "OK";
+        }
+        catch (Exception ex)
+        {
+            ExtensionLogger.Error("Failed building legacy Discord webhook payload.", ex);
+            code = 400;
+            return ex.Message;
+        }
+    }
+
+    private string HandleJsonSend(string[] rawArgs, out int code)
+    {
+        if (rawArgs.Length < 3)
+        {
+            code = 400;
+            return "EXPECTED [key, webhook, jsonPayload, (requestId)]";
+        }
+
+        string rawWebhook = UnquoteSqfArg(rawArgs[1]);
+        string jsonPayload = UnquoteSqfArg(rawArgs[2]);
+        string? requestId = rawArgs.Length >= 4 ? NullIfWhiteSpace(UnquoteSqfArg(rawArgs[3])) : null;
+
+        return DispatchSendPayload(rawWebhook, jsonPayload, overrideThreadId: null, requestId, out code);
+    }
+
+    private string HandleJsonEdit(string[] rawArgs, out int code)
+    {
+        if (rawArgs.Length < 4)
+        {
+            code = 400;
+            return "EXPECTED [key, webhook, messageId, jsonPayload, (threadId), (requestId)]";
+        }
+
+        string rawWebhook = UnquoteSqfArg(rawArgs[1]);
+        string messageId = UnquoteSqfArg(rawArgs[2]).Trim();
+        string jsonPayload = UnquoteSqfArg(rawArgs[3]);
+        string? threadId = rawArgs.Length >= 5 ? NullIfWhiteSpace(UnquoteSqfArg(rawArgs[4])) : null;
+        string? requestId = rawArgs.Length >= 6 ? NullIfWhiteSpace(UnquoteSqfArg(rawArgs[5])) : null;
+
+        return DispatchEditPayload(rawWebhook, messageId, jsonPayload, threadId, requestId, out code);
+    }
+
+    private string HandleDeleteMessage(string[] rawArgs, out int code)
+    {
+        if (rawArgs.Length < 3)
+        {
+            code = 400;
+            return "EXPECTED [key, webhook, messageId, (threadId), (requestId)]";
+        }
+
+        string rawWebhook = UnquoteSqfArg(rawArgs[1]);
+        string messageId = UnquoteSqfArg(rawArgs[2]).Trim();
+        string? threadId = rawArgs.Length >= 4 ? NullIfWhiteSpace(UnquoteSqfArg(rawArgs[3])) : null;
+        string? requestId = rawArgs.Length >= 5 ? NullIfWhiteSpace(UnquoteSqfArg(rawArgs[4])) : null;
+
+        if (!SnowflakeRegex.IsMatch(messageId))
+        {
+            code = 400;
+            return "INVALID MESSAGE ID";
+        }
+
+        if (!_registry.TryResolve(rawWebhook, out ResolvedWebhook? webhook, out string err) || webhook == null)
+        {
+            code = 400;
+            return err;
+        }
+
+        string url = webhook.BuildMessageUrl(messageId, threadId);
+        _client.Enqueue(new WebhookJob(WebhookAction.Delete, webhook, url, JsonBody: null, requestId));
+        code = 0;
+        return "QUEUED";
+    }
+
+    private string DispatchSendPayload(string rawWebhook, string jsonPayload, string? overrideThreadId, string? requestId, out int code)
+    {
+        if (!_registry.TryResolve(rawWebhook, out ResolvedWebhook? webhook, out string err) || webhook == null)
+        {
+            code = 400;
+            return err;
+        }
+
+        try
+        {
+            BuiltWebhookRequest built = PayloadBuilder.BuildFromJson(jsonPayload);
+            string jsonBody = PayloadBuilder.SerializePayload(built.Payload);
+            bool wait = built.WaitForResponse || !string.IsNullOrEmpty(requestId);
+            string url = webhook.BuildSendUrl(overrideThreadId ?? built.ThreadId, wait);
+
+            _client.Enqueue(new WebhookJob(WebhookAction.Send, webhook, url, jsonBody, requestId));
+            code = 0;
+            return "QUEUED";
+        }
+        catch (Exception ex)
+        {
+            ExtensionLogger.Error("Failed building JSON Discord webhook payload.", ex);
+            code = 400;
+            return ex.Message;
+        }
+    }
+
+    private string DispatchEditPayload(string rawWebhook, string messageId, string jsonPayload, string? overrideThreadId, string? requestId, out int code)
+    {
+        if (!SnowflakeRegex.IsMatch(messageId))
+        {
+            code = 400;
+            return "INVALID MESSAGE ID";
+        }
+
+        if (!_registry.TryResolve(rawWebhook, out ResolvedWebhook? webhook, out string err) || webhook == null)
+        {
+            code = 400;
+            return err;
+        }
+
+        try
+        {
+            BuiltWebhookRequest built = PayloadBuilder.BuildFromJson(jsonPayload);
+            string jsonBody = PayloadBuilder.SerializePayload(built.Payload);
+            string url = webhook.BuildMessageUrl(messageId, overrideThreadId ?? built.ThreadId);
+
+            _client.Enqueue(new WebhookJob(WebhookAction.Edit, webhook, url, jsonBody, requestId));
+            code = 0;
+            return "QUEUED";
+        }
+        catch (Exception ex)
+        {
+            ExtensionLogger.Error("Failed building JSON Discord webhook edit payload.", ex);
+            code = 400;
+            return ex.Message;
+        }
     }
 
     private string HandleChunkBegin(string[] rawArgs, out int code)
@@ -174,8 +352,8 @@ public sealed class ExtensionRuntime
         string transferId = UnquoteSqfArg(rawArgs[1]);
         string webhook = UnquoteSqfArg(rawArgs[2]);
         string action = rawArgs.Length >= 4 ? UnquoteSqfArg(rawArgs[3]) : "send";
-        string? messageId = rawArgs.Length >= 5 ? UnquoteSqfArg(rawArgs[4]) : null;
-        string? threadId = rawArgs.Length >= 6 ? UnquoteSqfArg(rawArgs[5]) : null;
+        string? messageId = rawArgs.Length >= 5 ? NullIfWhiteSpace(UnquoteSqfArg(rawArgs[4])) : null;
+        string? threadId = rawArgs.Length >= 6 ? NullIfWhiteSpace(UnquoteSqfArg(rawArgs[5])) : null;
 
         if (string.IsNullOrWhiteSpace(transferId) || string.IsNullOrWhiteSpace(webhook))
         {
@@ -187,8 +365,8 @@ public sealed class ExtensionRuntime
         {
             Webhook = webhook,
             Action = string.IsNullOrWhiteSpace(action) ? "send" : action.Trim().ToLowerInvariant(),
-            MessageId = string.IsNullOrWhiteSpace(messageId) ? null : messageId.Trim(),
-            ThreadId = string.IsNullOrWhiteSpace(threadId) ? null : threadId.Trim()
+            MessageId = messageId,
+            ThreadId = threadId
         };
 
         code = 0;
@@ -233,14 +411,26 @@ public sealed class ExtensionRuntime
         }
 
         string transferId = UnquoteSqfArg(rawArgs[1]);
+        string? requestId = rawArgs.Length >= 3 ? NullIfWhiteSpace(UnquoteSqfArg(rawArgs[2])) : null;
+
         if (!_chunks.TryRemove(transferId, out ChunkTransfer? transfer))
         {
             code = 404;
             return "UNKNOWN TRANSFER ID";
         }
 
-        code = 0;
-        return $"COMMITTED:{transfer.Buffer.Length}";
+        string fullJson = transfer.Buffer.ToString();
+        if (transfer.Action == "edit")
+        {
+            if (string.IsNullOrWhiteSpace(transfer.MessageId))
+            {
+                code = 400;
+                return "MISSING MESSAGE ID FOR EDIT TRANSFER";
+            }
+            return DispatchEditPayload(transfer.Webhook, transfer.MessageId, fullJson, transfer.ThreadId, requestId, out code);
+        }
+
+        return DispatchSendPayload(transfer.Webhook, fullJson, transfer.ThreadId, requestId, out code);
     }
 
     private void PurgeExpiredChunks()
@@ -257,7 +447,23 @@ public sealed class ExtensionRuntime
 
     private string BuildStatusJson()
     {
-        return $"{{\"version\":\"{NativeEntry.ExtensionVersion}\",\"initialized\":{(_initialized ? "true" : "false")},\"activeChunks\":{_chunks.Count}}}";
+        var dto = new ExtensionStatusDto
+        {
+            Version = NativeEntry.ExtensionVersion,
+            Initialized = _initialized,
+            ActiveChunks = _chunks.Count,
+            WebhooksLoaded = _registry.Count,
+            Queued = _client.QueuedCount,
+            Sent = _client.SentCount,
+            Failed = _client.FailedCount,
+            RateLimited = _client.RateLimitedCount
+        };
+        return JsonSerializer.Serialize(dto, DiscordJsonContext.Default.ExtensionStatusDto);
+    }
+
+    public void Dispose()
+    {
+        _client.Dispose();
     }
 
     internal static string UnquoteSqfArg(string? raw)
@@ -273,6 +479,8 @@ public sealed class ExtensionRuntime
         }
         return raw;
     }
+
+    private static string? NullIfWhiteSpace(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
     internal static bool SecureEquals(string? a, string? b)
     {
