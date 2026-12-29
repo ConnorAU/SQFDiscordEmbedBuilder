@@ -18,7 +18,7 @@ Cross-platform **.NET 8 NativeAOT** Arma 3 `2.22` server extension (`DiscordEmbe
 
 ## Server Setup
 
-1. Place `DiscordEmbedBuilder_x64.dll` (Windows) and/or `DiscordEmbedBuilder_x64.so` (Linux) inside your server mod folder (e.g. `@DiscordEmbedBuilder/` or `@FLX_Backend/`).
+1. Place `DiscordEmbedBuilder_x64.dll` (Windows) and/or `DiscordEmbedBuilder_x64.so` (Linux) inside your server mod folder (e.g. `@DiscordEmbedBuilder/` or `@FLX_Backend/`). On Linux dedicated servers, also create a lowercase symlink `discordembedbuilder_x64.so -> DiscordEmbedBuilder_x64.so` because Arma 3 Linux probes lowercase extension filenames.
 2. Create a server-side `webhooks.json` next to the binary (see [webhooks.example.json](addon/external/webhooks.example.json)):
 
 ```json
