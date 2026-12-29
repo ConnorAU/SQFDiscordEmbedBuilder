@@ -1,0 +1,97 @@
+name: Build, Test and Publish NativeAOT
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Run Unit Tests
+        run: dotnet test extension/DiscordEmbedBuilder.sln -c Release
+
+      - name: Publish NativeAOT Windows x64 DLL
+        run: dotnet publish extension/DiscordEmbedBuilder/DiscordEmbedBuilder.csproj -c Release -r win-x64 -o publish/win-x64
+
+      - name: Verify Native Exports via ctypes
+        shell: pwsh
+        run: |
+          python -c @"
+          import ctypes, os
+          dll_path = os.path.abspath('publish/win-x64/DiscordEmbedBuilder_x64.dll')
+          lib = ctypes.CDLL(dll_path)
+          buf = ctypes.create_string_buffer(256)
+          lib.RVExtensionVersion(buf, 256)
+          ver = buf.value.decode()
+          assert ver == '2.0.0', f'Unexpected version: {ver}'
+          lib.RVExtension(buf, 256, b'init')
+          key = buf.value.decode()
+          assert len(key) >= 20, f'Unexpected init key: {key}'
+          argv = (ctypes.c_char_p * 1)(f'"{key}"'.encode())
+          rc = lib.RVExtensionArgs(buf, 256, b'ping', argv, 1)
+          assert rc == 0 and buf.value.decode() == 'pong', f'Ping failed: rc={rc} out={buf.value}'
+          print('WINDOWS_NATIVE_ABI_OK', ver)
+          "@
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DiscordEmbedBuilder-win-x64
+          path: publish/win-x64/DiscordEmbedBuilder_x64.dll
+
+  linux-x64:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install NativeAOT Linker Dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Run Unit Tests
+        run: dotnet test extension/DiscordEmbedBuilder.sln -c Release
+
+      - name: Publish NativeAOT Linux x64 SO
+        run: dotnet publish extension/DiscordEmbedBuilder/DiscordEmbedBuilder.csproj -c Release -r linux-x64 -o publish/linux-x64
+
+      - name: Verify Native Exports via nm and ctypes
+        run: |
+          nm -D --defined-only publish/linux-x64/DiscordEmbedBuilder_x64.so | grep -E "RVExtension(Version|RegisterCallback|Args)?$"
+          python3 - <<'PY'
+          import ctypes, os
+          so_path = os.path.abspath('publish/linux-x64/DiscordEmbedBuilder_x64.so')
+          lib = ctypes.CDLL(so_path)
+          buf = ctypes.create_string_buffer(256)
+          lib.RVExtensionVersion(buf, 256)
+          ver = buf.value.decode()
+          assert ver == '2.0.0', f'Unexpected version: {ver}'
+          lib.RVExtension(buf, 256, b'init')
+          key = buf.value.decode()
+          assert len(key) >= 20, f'Unexpected init key: {key}'
+          argv = (ctypes.c_char_p * 1)(f'"{key}"'.encode())
+          rc = lib.RVExtensionArgs(buf, 256, b'ping', argv, 1)
+          assert rc == 0 and buf.value.decode() == 'pong', f'Ping failed: rc={rc} out={buf.value}'
+          print('LINUX_NATIVE_ABI_OK', ver)
+          PY
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DiscordEmbedBuilder-linux-x64
+          path: publish/linux-x64/DiscordEmbedBuilder_x64.so
