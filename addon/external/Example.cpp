@@ -1,8 +1,9 @@
-// ["Example"] call DiscordEmbedBuilder_fnc_buildCfg;
 class Example {
-    webhook="Example"; // CfgDiscordEmbedWebhooks
-    message="This is an example message";
-    username="Example Name";
-    avatar="https://discord.com/assets/2c21aeda16de354ba5334551a883b481.png";
-    tts=0;
+    webhook = "Example";
+    message = "This is an example message from Arma 3.";
+    username = "Arma 3 Server";
+    avatar = "";
+    tts = 0;
+    suppressNotifications = 0;
+    allowedMentionsParse[] = {};
 };
